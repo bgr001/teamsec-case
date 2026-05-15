@@ -1,0 +1,5 @@
+# Place your CSV source files here before running the ETL pipeline:
+#   retail_credit_masked.csv
+#   commercial_credit_masked.csv
+#   retail_payment_plan_masked.csv
+#   commercial_payment_plan_masked.csv

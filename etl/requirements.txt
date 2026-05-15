@@ -1,0 +1,16 @@
+# Python dependencies for Airflow ETL tasks
+# Install inside the Airflow container:
+#   pip install -r /requirements.txt
+# Or extend the Airflow image (see backend/Dockerfile pattern).
+
+# Data processing
+pandas==2.2.2
+pyarrow==16.1.0          # parquet read/write (fast inter-task staging)
+numpy==1.26.4
+
+# Database connectors
+psycopg2-binary==2.9.9   # PostgreSQL
+clickhouse-driver==0.2.7 # ClickHouse native protocol (TCP/9000)
+
+# Airflow providers (install alongside base apache-airflow)
+apache-airflow-providers-postgres==5.11.0

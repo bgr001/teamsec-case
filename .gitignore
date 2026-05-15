@@ -1,0 +1,42 @@
+# ── Environment ──────────────────────────────────────────────
+.env
+*.env.local
+
+# ── Rust ─────────────────────────────────────────────────────
+backend/target/
+*.rlib
+
+# ── Node / Frontend ───────────────────────────────────────────
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# ── Python / Airflow ──────────────────────────────────────────
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+*.egg
+.eggs/
+venv/
+.venv/
+*.log
+
+# ── Data / Staging ────────────────────────────────────────────
+data/sources/*.csv
+data/staging/
+*.parquet
+
+# ── Docker volumes / secrets ──────────────────────────────────
+docker/secrets/
+
+# ── IDE ───────────────────────────────────────────────────────
+.vscode/settings.json
+.idea/
+*.swp
+*.swo
+.DS_Store

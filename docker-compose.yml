@@ -1,0 +1,186 @@
+version: "3.9"
+
+# ============================================================
+# Loan Portfolio Analytics Platform — Docker Compose
+# Services: postgres, clickhouse, airflow, backend (Rust), frontend, prometheus
+# ============================================================
+
+x-airflow-env: &airflow-env
+  AIRFLOW__CORE__EXECUTOR: LocalExecutor
+  AIRFLOW__CORE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${POSTGRES_PASSWORD}@postgres:5432/airflow
+  AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+  AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+  AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY}
+  POSTGRES_DSN: "host=postgres dbname=loan_platform user=loan password=${POSTGRES_PASSWORD}"
+  STAGING_DIR: /opt/airflow/staging
+  CLICKHOUSE_HOST: clickhouse
+  CLICKHOUSE_DB: loan_dw
+  CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+  PYTHONPATH: /opt/airflow/dags
+
+x-airflow-volumes: &airflow-volumes
+  - ./etl/dags:/opt/airflow/dags:ro
+  - ./etl/scripts:/opt/airflow/dags/etl_tasks:ro   # importable as "etl_tasks"
+  - ./etl/requirements.txt:/requirements.txt:ro
+  - ./data:/data:ro
+  - airflow_staging:/opt/airflow/staging
+
+services:
+
+  # ── PostgreSQL ──────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: lp_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: loan
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: loan_platform
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init-multiple-dbs.sh:/docker-entrypoint-initdb.d/00_init_dbs.sh:ro
+      - ./sql/postgres/001_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U loan -d loan_platform"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── ClickHouse ──────────────────────────────────────────────
+  clickhouse:
+    image: clickhouse/clickhouse-server:24-alpine
+    container_name: lp_clickhouse
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: loan_dw
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ./sql/clickhouse/001_warehouse_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --query 'SELECT 1'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Airflow init (one-shot) ─────────────────────────────────
+  airflow-init:
+    image: apache/airflow:2.9-python3.11
+    container_name: lp_airflow_init
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        pip install -r /requirements.txt --quiet
+        airflow db migrate
+        airflow users create \
+          --username admin \
+          --password ${AIRFLOW_ADMIN_PASSWORD} \
+          --firstname Data --lastname Admin \
+          --role Admin \
+          --email admin@bank.internal || true
+    environment: *airflow-env
+    volumes: *airflow-volumes
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ── Airflow scheduler ───────────────────────────────────────
+  airflow-scheduler:
+    image: apache/airflow:2.9-python3.11
+    container_name: lp_airflow_scheduler
+    restart: unless-stopped
+    command: >
+      bash -c "pip install -r /requirements.txt --quiet && airflow scheduler"
+    environment: *airflow-env
+    volumes: *airflow-volumes
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+
+  # ── Airflow webserver ───────────────────────────────────────
+  airflow-webserver:
+    image: apache/airflow:2.9-python3.11
+    container_name: lp_airflow_web
+    restart: unless-stopped
+    command: >
+      bash -c "pip install -r /requirements.txt --quiet && airflow webserver"
+    environment: *airflow-env
+    volumes: *airflow-volumes
+    ports:
+      - "8090:8080"
+    depends_on:
+      airflow-scheduler:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"]
+      interval: 30s
+      retries: 5
+
+  # ── Rust Backend ────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: lp_backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://loan:${POSTGRES_PASSWORD}@postgres:5432/loan_platform
+      JWT_SECRET: ${JWT_SECRET}
+      BIND_ADDR: "0.0.0.0:8080"
+      RUST_LOG: "info,loan_platform_backend=debug"
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ── React Frontend ──────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ""   # empty = use nginx proxy (same origin)
+    container_name: lp_frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+
+  # ── Prometheus ──────────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v2.52.0
+    container_name: lp_prometheus
+    restart: unless-stopped
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=15d"
+
+volumes:
+  postgres_data:
+  clickhouse_data:
+  airflow_staging:
+  prometheus_data:
+
+networks:
+  default:
+    name: loan_platform_net
